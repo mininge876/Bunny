@@ -1,0 +1,209 @@
+name: Build bunnies
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Generate project
+        run: |
+          mkdir -p app/src/main/java/com/zaika/bunnies
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.0' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+            namespace 'com.zaika.bunnies'
+            compileSdk 34
+            defaultConfig {
+              applicationId 'com.zaika.bunnies'
+              minSdk 26
+              targetSdk 33
+              versionCode 2
+              versionName '2.0'
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <application android:label="Зайцы">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:theme="@android:style/Theme.NoDisplay">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".BunnyService" android:exported="false"/>
+            </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/zaika/bunnies/MainActivity.java <<'EOF'
+          package com.zaika.bunnies;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Toast;
+          public class MainActivity extends Activity {
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              if (!Settings.canDrawOverlays(this)) {
+                Toast.makeText(this, "Разреши показ поверх других окон и открой приложение снова", Toast.LENGTH_LONG).show();
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+              } else {
+                startForegroundService(new Intent(this, BunnyService.class));
+              }
+              finish();
+            }
+          }
+          EOF
+
+          cat > app/src/main/java/com/zaika/bunnies/BunnyService.java <<'EOF'
+          package com.zaika.bunnies;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.graphics.PixelFormat;
+          import android.os.IBinder;
+          import android.view.View;
+          import android.view.WindowManager;
+          public class BunnyService extends Service {
+            View view;
+            WindowManager wm;
+            @Override public IBinder onBind(Intent i) { return null; }
+            @Override public int onStartCommand(Intent i, int flags, int id) {
+              if (i != null && "STOP".equals(i.getAction())) {
+                stopSelf();
+                return START_NOT_STICKY;
+              }
+              NotificationManager nm = getSystemService(NotificationManager.class);
+              nm.createNotificationChannel(new NotificationChannel("b", "Зайцы", NotificationManager.IMPORTANCE_LOW));
+              PendingIntent pi = PendingIntent.getService(this, 0,
+                  new Intent(this, BunnyService.class).setAction("STOP"),
+                  PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+              Notification n = new Notification.Builder(this, "b")
+                  .setSmallIcon(android.R.drawable.star_on)
+                  .setContentTitle("Зайцы бегают")
+                  .setContentText("Нажми, чтобы убрать")
+                  .setContentIntent(pi)
+                  .build();
+              startForeground(1, n);
+              if (view == null) {
+                wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+                view = new BunnyView(this);
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT);
+                wm.addView(view, lp);
+              }
+              return START_STICKY;
+            }
+            @Override public void onDestroy() {
+              if (view != null) { wm.removeView(view); view = null; }
+              super.onDestroy();
+            }
+          }
+          EOF
+
+          cat > app/src/main/java/com/zaika/bunnies/BunnyView.java <<'EOF'
+          package com.zaika.bunnies;
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.view.View;
+          import java.util.ArrayList;
+          import java.util.List;
+          import java.util.Random;
+          public class BunnyView extends View {
+            static class B { float x, y, vx, vy, ph, sz; }
+            final Random r = new Random();
+            final List<B> bs = new ArrayList<>();
+            final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
+            final String BUNNY = "\uD83D\uDC30";
+            int w = 1080, h = 1920;
+            public BunnyView(Context c) {
+              super(c);
+              text.setTextAlign(Paint.Align.CENTER);
+              shadow.setColor(0x33000000);
+            }
+            @Override protected void onSizeChanged(int nw, int nh, int ow, int oh) {
+              w = nw; h = nh;
+              if (bs.isEmpty()) {
+                for (int i = 0; i < 8; i++) {
+                  B b = new B();
+                  b.x = r.nextFloat() * w;
+                  b.y = r.nextFloat() * h;
+                  b.ph = r.nextFloat() * 6f;
+                  b.sz = 80 + r.nextFloat() * 70;
+                  dir(b);
+                  bs.add(b);
+                }
+              }
+            }
+            void dir(B b) {
+              b.vx = (r.nextFloat() - 0.5f) * 7f;
+              b.vy = (r.nextFloat() - 0.5f) * 7f;
+            }
+            @Override protected void onDraw(Canvas c) {
+              for (B b : bs) {
+                b.ph += 0.22f;
+                b.x += b.vx;
+                b.y += b.vy;
+                if (b.x < 0 || b.x > w) b.vx = -b.vx;
+                if (b.y < 0 || b.y > h) b.vy = -b.vy;
+                if (r.nextInt(150) == 0) dir(b);
+                float hop = Math.abs((float) Math.sin(b.ph)) * b.sz * 0.6f;
+                c.drawOval(b.x - b.sz * 0.4f, b.y - 6, b.x + b.sz * 0.4f, b.y + 10, shadow);
+                text.setTextSize(b.sz);
+                c.save();
+                c.rotate(b.vx * 2f, b.x, b.y - hop);
+                c.drawText(BUNNY, b.x, b.y - hop, text);
+                c.restore();
+              }
+              postInvalidateOnAnimation();
+            }
+          }
+          EOF
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bunnies-apk
+          path: app/build/outputs/apk/debug/*.apk
